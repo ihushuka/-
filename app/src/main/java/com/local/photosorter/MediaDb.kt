@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 
-class MediaDb(context: Context) : SQLiteOpenHelper(context, "photo_sorter.db", null, 1) {
+class MediaDb(context: Context) : SQLiteOpenHelper(context, "photo_sorter.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE media(
@@ -21,6 +21,7 @@ class MediaDb(context: Context) : SQLiteOpenHelper(context, "photo_sorter.db", n
                 duration INTEGER NOT NULL,
                 taken_at INTEGER NOT NULL,
                 scanned INTEGER NOT NULL DEFAULT 0,
+                scan_version INTEGER NOT NULL DEFAULT 0,
                 category TEXT NOT NULL DEFAULT '',
                 suggestion TEXT NOT NULL DEFAULT '保留',
                 risk INTEGER NOT NULL DEFAULT 0,
@@ -35,12 +36,19 @@ class MediaDb(context: Context) : SQLiteOpenHelper(context, "photo_sorter.db", n
         db.execSQL("CREATE INDEX idx_media_hash ON media(hash)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE media ADD COLUMN scan_version INTEGER NOT NULL DEFAULT 0")
+            // Recognition rules changed substantially; existing rows must be classified again.
+            db.execSQL("UPDATE media SET scanned=0,suggestion='保留',risk=0")
+        }
+    }
 
     fun needsScan(item: MediaItem): Boolean {
-        readableDatabase.rawQuery("SELECT size,taken_at,scanned FROM media WHERE id=?", arrayOf(item.id.toString())).use { c ->
+        readableDatabase.rawQuery("SELECT size,taken_at,scanned,scan_version FROM media WHERE id=?", arrayOf(item.id.toString())).use { c ->
             if (!c.moveToFirst()) return true
-            return c.getLong(0) != item.size || c.getLong(1) != item.takenAt || c.getInt(2) == 0
+            return c.getLong(0) != item.size || c.getLong(1) != item.takenAt || c.getInt(2) == 0 ||
+                c.getInt(3) != Classifier.VERSION
         }
     }
 
@@ -58,7 +66,8 @@ class MediaDb(context: Context) : SQLiteOpenHelper(context, "photo_sorter.db", n
         val v = ContentValues().apply {
             put("uri", item.uri.toString()); put("name", item.name); put("mime", item.mime); put("path", item.path)
             put("width", item.width); put("height", item.height); put("size", item.size); put("duration", item.duration)
-            put("taken_at", item.takenAt); put("scanned", 1); put("category", result.category)
+            put("taken_at", item.takenAt); put("scanned", 1); put("scan_version", Classifier.VERSION)
+            put("category", result.category)
             put("suggestion", result.suggestion); put("risk", result.risk); put("blur", result.blur)
             put("secure_text", result.encryptedText); put("updated_at", System.currentTimeMillis())
             result.hash?.let { put("hash", it) }
@@ -80,19 +89,18 @@ class MediaDb(context: Context) : SQLiteOpenHelper(context, "photo_sorter.db", n
                     val width = hashes.getInt(1)
                     val height = hashes.getInt(2)
                     db.rawQuery(
-                        "SELECT id FROM media WHERE hash=? AND width=? AND height=? ORDER BY size DESC,taken_at ASC",
+                        "SELECT id,category FROM media WHERE hash=? AND width=? AND height=? ORDER BY size DESC,taken_at ASC",
                         arrayOf(h.toString(), width.toString(), height.toString()),
                     ).use { rows ->
                         var keepFirst = true
                         while (rows.moveToNext()) {
                             if (keepFirst) { keepFirst = false; continue }
+                            if (Categories.isProtected(rows.getString(1))) continue
                             val v = ContentValues().apply {
                                 put("suggestion", Suggestions.DUPLICATE)
                                 put("risk", 1)
                             }
-                            db.update("media", v, "id=? AND category NOT IN (?,?,?)", arrayOf(
-                                rows.getLong(0).toString(), Categories.ID_CARD, Categories.DRIVER, Categories.CERTIFICATE,
-                            ))
+                            db.update("media", v, "id=?", arrayOf(rows.getLong(0).toString()))
                         }
                     }
                 }

@@ -12,8 +12,8 @@ android {
         applicationId = "com.local.photosorter"
         minSdk = 30
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.2.0"
     }
 
     compileOptions {
@@ -48,5 +48,4 @@ dependencies {
     // Bundled models: recognition works without uploading photos or downloading a model later.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
-    implementation("com.google.mlkit:face-detection:16.1.7")
 }

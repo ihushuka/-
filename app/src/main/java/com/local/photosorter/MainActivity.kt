@@ -259,7 +259,7 @@ private fun HomePage(
             }
         }
         item {
-            NoticeCard("隐私保护", "身份证、驾驶证和证书文字使用系统密钥加密；应用不申请联网权限，也不会上传照片。", null, null)
+            NoticeCard("本地文字分类", "截图直接按系统截图相册识别，再用文字细分为游戏、证件、聊天、订单、账单、行程和学习资料；OCR 内容加密保存且不会上传。", null, null)
         }
         item {
             NoticeCard("第一次扫描建议", "保持手机充电并关闭红米系统的省电限制。2 万多项内容可以中途停止，下次只补扫未完成和新增内容。", null, null)
@@ -318,7 +318,7 @@ private fun CleanupPage(
                 Icon(Icons.Default.DeleteSweep, null); Spacer(Modifier.size(6.dp)); Text("移入回收站")
             }
         }
-        Text("证件和获奖证书不会因模糊或重复自动进入建议。每次最多确认 200 项。", Modifier.padding(horizontal = 16.dp), color = Color(0xFF9A6700))
+        Text("证件、证书、支付账单和行程票据不会因模糊或重复自动进入建议。每次最多确认 200 项。", Modifier.padding(horizontal = 16.dp), color = Color(0xFF9A6700))
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             items(rows, key = { it.id }) { row ->
                 MediaRow(row, true, selected.containsKey(row.id), {}, { onToggle(row) })
@@ -338,7 +338,7 @@ private fun MediaRow(row: GalleryRow, selectable: Boolean, checked: Boolean, onO
                 if (row.suggestion != Suggestions.NONE) Text(row.suggestion, color = if (row.risk <= 1) Color(0xFF287D3C) else Color(0xFF9A6700))
             }
             if (selectable) Checkbox(checked, onCheckedChange = { onToggle() })
-            else if (row.category in setOf(Categories.ID_CARD, Categories.DRIVER, Categories.CERTIFICATE, Categories.DOCUMENT)) Icon(Icons.Default.Lock, "查看加密文字", tint = Color.Gray)
+            else if (Categories.hasOcr(row.category)) Icon(Icons.Default.Lock, "查看加密文字", tint = Color.Gray)
         }
     }
 }

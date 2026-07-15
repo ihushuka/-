@@ -109,7 +109,8 @@ class ScanService : Service() {
     }
 
     private fun loadThumbnail(item: MediaItem): Bitmap? = runCatching {
-        contentResolver.loadThumbnail(item.uri, Size(960, 960), null)
+        // A larger source materially improves OCR for dense Chinese screenshot text.
+        contentResolver.loadThumbnail(item.uri, Size(1600, 1600), null)
     }.getOrNull()
 
     private fun notification(text: String, progress: Int, total: Int) =
