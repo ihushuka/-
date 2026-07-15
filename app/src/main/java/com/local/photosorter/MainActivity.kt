@@ -176,9 +176,24 @@ private fun PhotoSorterApp() {
             containerColor = Color(0xFFF6F7FB),
             bottomBar = {
                 NavigationBar {
-                    NavigationBarItem(page == Page.HOME, { page = Page.HOME }, { Icon(Icons.Default.PhotoLibrary, null) }, { Text("概览") })
-                    NavigationBarItem(page == Page.CATEGORIES, { page = Page.CATEGORIES }, { Icon(Icons.Default.Category, null) }, { Text("分类") })
-                    NavigationBarItem(page == Page.CLEANUP, { page = Page.CLEANUP }, { Icon(Icons.Default.CleaningServices, null) }, { Text("清理") })
+                    NavigationBarItem(
+                        selected = page == Page.HOME,
+                        onClick = { page = Page.HOME },
+                        icon = { Icon(Icons.Default.PhotoLibrary, null) },
+                        label = { Text("概览") },
+                    )
+                    NavigationBarItem(
+                        selected = page == Page.CATEGORIES,
+                        onClick = { page = Page.CATEGORIES },
+                        icon = { Icon(Icons.Default.Category, null) },
+                        label = { Text("分类") },
+                    )
+                    NavigationBarItem(
+                        selected = page == Page.CLEANUP,
+                        onClick = { page = Page.CLEANUP },
+                        icon = { Icon(Icons.Default.CleaningServices, null) },
+                        label = { Text("清理") },
+                    )
                 }
             },
         ) { padding ->
