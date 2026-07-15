@@ -28,7 +28,7 @@ object ImageMetrics {
             val center = luma(b.getPixel(x, y))
             val lap = 4 * center - luma(b.getPixel(x - 1, y)) - luma(b.getPixel(x + 1, y)) -
                 luma(b.getPixel(x, y - 1)) - luma(b.getPixel(x, y + 1))
-            values[i++] = lap
+            values[i++] = lap.toDouble()
             sum += lap
         }
         val mean = sum / values.size
