@@ -33,6 +33,7 @@ data class GalleryRow(
     val risk: Int,
     val size: Long,
     val takenAt: Long,
+    val locked: Boolean,
 )
 
 data class Dashboard(

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -96,7 +97,10 @@ private fun PhotoSorterApp() {
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var rows by remember { mutableStateOf<List<GalleryRow>>(emptyList()) }
     var ocrDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val selected = remember { mutableStateMapOf<Long, GalleryRow>() }
+    var dataRevision by remember { mutableStateOf(0) }
+    var categorySelecting by remember { mutableStateOf(false) }
+    val cleanupSelected = remember { mutableStateMapOf<Long, GalleryRow>() }
+    val categorySelected = remember { mutableStateMapOf<Long, GalleryRow>() }
     val pendingDelete = remember { mutableStateListOf<Long>() }
 
     fun permissions(): Array<String> = if (Build.VERSION.SDK_INT >= 33) {
@@ -128,7 +132,9 @@ private fun PhotoSorterApp() {
         if (result.resultCode == Activity.RESULT_OK) {
             db.remove(pendingDelete)
             pendingDelete.clear()
-            selected.clear()
+            cleanupSelected.clear()
+            categorySelected.clear()
+            dataRevision++
             Toast.makeText(context, "已移入系统回收站", Toast.LENGTH_SHORT).show()
         } else {
             pendingDelete.clear()
@@ -143,13 +149,25 @@ private fun PhotoSorterApp() {
         Toast.makeText(context, "开始扫描，可切换到其他应用", Toast.LENGTH_SHORT).show()
     }
 
-    fun trashSelected() {
-        if (selected.isEmpty()) return
-        val batch = selected.values.take(200)
-        if (selected.size > 200) Toast.makeText(context, "每次最多处理 200 项，本次先处理前 200 项", Toast.LENGTH_LONG).show()
+    fun trashRows(candidates: Collection<GalleryRow>) {
+        val unlocked = candidates.filterNot { it.locked }
+        if (unlocked.isEmpty()) {
+            Toast.makeText(context, "没有可删除的照片，锁定内容已跳过", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val batch = unlocked.take(200)
+        if (unlocked.size > 200) Toast.makeText(context, "每次最多处理 200 项，本次先处理前 200 项", Toast.LENGTH_LONG).show()
         pendingDelete.clear(); pendingDelete.addAll(batch.map { it.id })
         val request = MediaStore.createTrashRequest(context.contentResolver, batch.map { it.uri }, true)
         trashLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+    }
+
+    fun setCategoryLocked(locked: Boolean) {
+        if (categorySelected.isEmpty()) return
+        db.setLocked(categorySelected.keys, locked)
+        categorySelected.clear()
+        dataRevision++
+        Toast.makeText(context, if (locked) "已锁定，清理时会自动跳过" else "已解除锁定", Toast.LENGTH_SHORT).show()
     }
 
     LaunchedEffect(Unit) {
@@ -160,7 +178,7 @@ private fun PhotoSorterApp() {
             delay(1200)
         }
     }
-    LaunchedEffect(page, selectedCategory, dashboard.scanned, dashboard.suggestions) {
+    LaunchedEffect(page, selectedCategory, dashboard.scanned, dashboard.suggestions, dataRevision) {
         rows = withContext(Dispatchers.IO) {
             when (page) {
                 Page.CATEGORIES -> if (selectedCategory == null) emptyList() else db.rows(category = selectedCategory)
@@ -173,7 +191,7 @@ private fun PhotoSorterApp() {
 
     MaterialTheme {
         Scaffold(
-            containerColor = Color(0xFFF6F7FB),
+            containerColor = Color(0xFFF3F6FC),
             bottomBar = {
                 NavigationBar {
                     NavigationBarItem(
@@ -201,13 +219,50 @@ private fun PhotoSorterApp() {
                 Page.HOME -> HomePage(padding, dashboard, scanning, hasPermission, ::startScan) {
                     permissionLauncher.launch(permissions())
                 }
-                Page.CATEGORIES -> CategoryPage(padding, dashboard, selectedCategory, rows, { selectedCategory = it }) { row ->
-                    val text = db.ocrText(row.id)
-                    if (text.isNotBlank()) ocrDialog = row.category to text
-                }
-                Page.CLEANUP -> CleanupPage(padding, rows, selected, ::trashSelected) { row ->
-                    if (selected.containsKey(row.id)) selected.remove(row.id) else selected[row.id] = row
-                }
+                Page.CATEGORIES -> CategoryPage(
+                    padding = padding,
+                    d = dashboard,
+                    selected = selectedCategory,
+                    rows = rows,
+                    selection = categorySelected,
+                    selecting = categorySelecting,
+                    onSelect = {
+                        selectedCategory = it
+                        categorySelecting = false
+                        categorySelected.clear()
+                    },
+                    onOpen = { row ->
+                        val text = db.ocrText(row.id)
+                        if (text.isNotBlank()) ocrDialog = row.category to text
+                    },
+                    onSelectMode = {
+                        categorySelecting = !categorySelecting
+                        categorySelected.clear()
+                    },
+                    onToggle = { row ->
+                        if (categorySelected.containsKey(row.id)) categorySelected.remove(row.id) else categorySelected[row.id] = row
+                    },
+                    onSelectAll = {
+                        if (categorySelected.size == rows.size) categorySelected.clear()
+                        else { categorySelected.clear(); rows.forEach { categorySelected[it.id] = it } }
+                    },
+                    onDelete = { trashRows(categorySelected.values) },
+                    onLock = { setCategoryLocked(true) },
+                    onUnlock = { setCategoryLocked(false) },
+                )
+                Page.CLEANUP -> CleanupPage(
+                    padding = padding,
+                    rows = rows,
+                    selected = cleanupSelected,
+                    onDelete = { trashRows(cleanupSelected.values) },
+                    onToggle = { row ->
+                        if (cleanupSelected.containsKey(row.id)) cleanupSelected.remove(row.id) else cleanupSelected[row.id] = row
+                    },
+                    onSelectAll = {
+                        if (cleanupSelected.size == rows.size) cleanupSelected.clear()
+                        else { cleanupSelected.clear(); rows.forEach { cleanupSelected[it.id] = it } }
+                    },
+                )
             }
         }
         ocrDialog?.let { (category, raw) ->
@@ -227,8 +282,15 @@ private fun HomePage(
 ) {
     LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
-            Text("相册管家", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("全部识别在手机本地完成", color = Color(0xFF667085))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(shape = RoundedCornerShape(16.dp), color = Color(0xFFE4EDFF)) {
+                    Icon(Icons.Default.PhotoLibrary, null, Modifier.padding(12.dp), tint = Color(0xFF2667FF))
+                }
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text("相册管家", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("本地识别 · 隐私安全 · 删除前确认", color = Color(0xFF667085))
+                }
+            }
         }
         item {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2667FF)), shape = RoundedCornerShape(22.dp)) {
@@ -273,29 +335,79 @@ private fun CategoryPage(
     d: Dashboard,
     selected: String?,
     rows: List<GalleryRow>,
+    selection: Map<Long, GalleryRow>,
+    selecting: Boolean,
     onSelect: (String?) -> Unit,
     onOpen: (GalleryRow) -> Unit,
+    onSelectMode: () -> Unit,
+    onToggle: (GalleryRow) -> Unit,
+    onSelectAll: () -> Unit,
+    onDelete: () -> Unit,
+    onLock: () -> Unit,
+    onUnlock: () -> Unit,
 ) {
-    LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (selected != null) TextButton(onClick = { onSelect(null) }) { Text("‹ 全部分类") }
-                else Text("智能分类", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxSize().padding(padding)) {
+        Surface(color = Color.White, shadowElevation = 3.dp) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (selected != null) {
+                    TextButton(onClick = { onSelect(null) }) { Text("‹ 全部分类") }
+                    Text(selected, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = onSelectMode) { Text(if (selecting) "完成" else "选择") }
+                } else {
+                    Icon(Icons.Default.AutoAwesome, null, tint = Color(0xFF2667FF))
+                    Text("智能分类", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                }
             }
         }
         if (selected == null) {
-            items(d.categories, key = { it.first }) { (name, count) ->
-                Card(Modifier.fillMaxWidth().clickable { onSelect(name) }) {
-                    Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Folder, null, tint = Color(0xFF2667FF))
-                        Text(name, Modifier.padding(start = 14.dp).weight(1f), fontWeight = FontWeight.Medium)
-                        Text("$count", color = Color.Gray)
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                item {
+                    Surface(shape = RoundedCornerShape(18.dp), color = Color(0xFFEAF1FF)) {
+                        Text("已将 ${d.scanned} 项内容整理为 ${d.categories.size} 个分类", Modifier.fillMaxWidth().padding(16.dp), color = Color(0xFF315A9B))
+                    }
+                }
+                items(d.categories, key = { it.first }) { (name, count) ->
+                    val tint = categoryTint(name)
+                    Card(
+                        Modifier.fillMaxWidth().clickable { onSelect(name) },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                    ) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(shape = RoundedCornerShape(13.dp), color = tint.copy(alpha = 0.14f)) {
+                                Icon(Icons.Default.Folder, null, Modifier.padding(10.dp), tint = tint)
+                            }
+                            Text(name, Modifier.padding(start = 14.dp).weight(1f), fontWeight = FontWeight.Medium)
+                            Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFFF1F4F9)) {
+                                Text("$count", Modifier.padding(horizontal = 11.dp, vertical = 5.dp), color = Color(0xFF536176))
+                            }
+                        }
                     }
                 }
             }
         } else {
-            item { Text("$selected · ${rows.size} 项", color = Color(0xFF667085)) }
-            items(rows, key = { it.id }) { row -> MediaRow(row, false, false, { onOpen(row) }, {}) }
+            Surface(color = Color(0xFFF8FAFF)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(if (selecting) "已选 ${selection.size} 项，锁定内容不可删除" else "${rows.size} 项 · 点击图片可查看识别文字", color = Color(0xFF667085))
+                    if (selecting) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = onSelectAll) { Text(if (selection.size == rows.size) "取消全选" else "全选") }
+                            TextButton(onClick = onLock, enabled = selection.isNotEmpty()) { Icon(Icons.Default.Lock, null); Spacer(Modifier.size(4.dp)); Text("锁定") }
+                            TextButton(onClick = onUnlock, enabled = selection.isNotEmpty()) { Icon(Icons.Default.LockOpen, null); Spacer(Modifier.size(4.dp)); Text("解锁") }
+                            TextButton(onClick = onDelete, enabled = selection.isNotEmpty()) { Icon(Icons.Default.DeleteSweep, null); Spacer(Modifier.size(4.dp)); Text("删除") }
+                        }
+                    }
+                }
+            }
+            if (rows.isEmpty()) {
+                EmptyState("这个分类暂时没有照片")
+            } else {
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    items(rows, key = { it.id }) { row ->
+                        MediaRow(row, selecting, selection.containsKey(row.id), { onOpen(row) }, { onToggle(row) })
+                    }
+                }
+            }
         }
     }
 }
@@ -307,21 +419,36 @@ private fun CleanupPage(
     selected: Map<Long, GalleryRow>,
     onDelete: () -> Unit,
     onToggle: (GalleryRow) -> Unit,
+    onSelectAll: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(padding)) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("清理建议", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text("已选 ${selected.size} 项 · ${formatBytes(selected.values.sumOf { it.size })}", color = Color.Gray)
-            }
-            Button(onClick = onDelete, enabled = selected.isNotEmpty()) {
-                Icon(Icons.Default.DeleteSweep, null); Spacer(Modifier.size(6.dp)); Text("移入回收站")
+        Surface(color = Color.White, shadowElevation = 3.dp) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("清理建议", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text("已选 ${selected.size} 项 · ${formatBytes(selected.values.sumOf { it.size })}", color = Color.Gray)
+                    }
+                    Button(onClick = onDelete, enabled = selected.isNotEmpty(), shape = RoundedCornerShape(14.dp)) {
+                        Icon(Icons.Default.DeleteSweep, null); Spacer(Modifier.size(6.dp)); Text("移入回收站")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onSelectAll, enabled = rows.isNotEmpty()) { Text(if (selected.size == rows.size) "取消全选" else "一键全选") }
+                    Text("共 ${rows.size} 项待检查", color = Color(0xFF667085))
+                }
             }
         }
-        Text("证件、证书、支付账单和行程票据不会因模糊或重复自动进入建议。每次最多确认 200 项。", Modifier.padding(horizontal = 16.dp), color = Color(0xFF9A6700))
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            items(rows, key = { it.id }) { row ->
-                MediaRow(row, true, selected.containsKey(row.id), {}, { onToggle(row) })
+        Surface(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), shape = RoundedCornerShape(14.dp), color = Color(0xFFFFF5D8)) {
+            Text("证件、账单、票据及手动锁定的照片会自动跳过。每次最多确认 200 项。", Modifier.padding(12.dp), color = Color(0xFF8A6400))
+        }
+        if (rows.isEmpty()) {
+            EmptyState("暂时没有需要清理的照片")
+        } else {
+            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                items(rows, key = { it.id }) { row ->
+                    MediaRow(row, true, selected.containsKey(row.id), {}, { onToggle(row) })
+                }
             }
         }
     }
@@ -329,18 +456,42 @@ private fun CleanupPage(
 
 @Composable
 private fun MediaRow(row: GalleryRow, selectable: Boolean, checked: Boolean, onOpen: () -> Unit, onToggle: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable { if (selectable) onToggle() else onOpen() }) {
+    val canSelect = selectable
+    Card(
+        Modifier.fillMaxWidth().clickable { if (canSelect) onToggle() else if (!selectable) onOpen() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (row.locked) Color(0xFFFFFAEA) else Color.White),
+    ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(row.uri, row.name, Modifier.size(72.dp).background(Color(0xFFE5E7EB), RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
             Column(Modifier.padding(horizontal = 12.dp).weight(1f)) {
                 Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                 Text("${row.category} · ${formatBytes(row.size)}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                 if (row.suggestion != Suggestions.NONE) Text(row.suggestion, color = if (row.risk <= 1) Color(0xFF287D3C) else Color(0xFF9A6700))
+                if (row.locked) Text("已锁定 · 清理时自动跳过", color = Color(0xFF9A6700), style = MaterialTheme.typography.bodySmall)
             }
             if (selectable) Checkbox(checked, onCheckedChange = { onToggle() })
-            else if (Categories.hasOcr(row.category)) Icon(Icons.Default.Lock, "查看加密文字", tint = Color.Gray)
+            else {
+                if (Categories.hasOcr(row.category)) Icon(Icons.Default.ImageSearch, "查看识别文字", tint = Color(0xFF7B8798))
+                if (row.locked) Icon(Icons.Default.Lock, "已锁定", tint = Color(0xFFD08A00))
+            }
         }
     }
+}
+
+@Composable
+private fun EmptyState(text: String) {
+    Column(Modifier.fillMaxWidth().padding(42.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(shape = RoundedCornerShape(22.dp), color = Color(0xFFEAF1FF)) {
+            Icon(Icons.Default.PhotoLibrary, null, Modifier.padding(18.dp), tint = Color(0xFF6B8FD6))
+        }
+        Text(text, Modifier.padding(top = 14.dp), color = Color(0xFF667085))
+    }
+}
+
+private fun categoryTint(name: String): Color {
+    val colors = listOf(Color(0xFF3267D6), Color(0xFF8A56C2), Color(0xFF1B8A78), Color(0xFFE0783B), Color(0xFFC14E72))
+    return colors[(name.hashCode() and Int.MAX_VALUE) % colors.size]
 }
 
 @Composable
